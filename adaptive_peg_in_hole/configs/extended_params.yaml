@@ -1,0 +1,98 @@
+# Standalone extended configuration. See paper_peg.yaml for source and caveats.
+# This is NOT a paper reproduction: grouping, kappa/zeta/phase domains and the
+# gamma_beta bounds below are chosen for experimentation, not published values.
+# Source for the baseline ranges: https://arxiv.org/abs/1805.08576v1 Table III.
+# The preprint fixes gamma_beta to zero; [0, 1e-6] is an assumed extended range.
+# x/y share lateral gains, z has insertion gains, rx/ry share tilt gains; rz
+# is not optimized and remains at the fixed initial controller values below.
+# Scene/contact/noise, 0.1 mm radial clearance, and trial settings are assumed.
+# The preprint specifies <<0.1 mm tolerance, without exact radial clearance.
+# a_t/a_r are treated as pose amplitudes per prompt, whereas the paper's n5
+# equation specifies oscillatory twist. This convention is an assumption.
+scene:
+  peg_radius: 0.010
+  peg_length: 0.060
+  chamfer: 0.0005
+  hole_depth: 0.035
+  clearance: 0.0001         # radial
+  timestep: 0.001
+  friction: 0.5             # sliding; other coefficients set by generator
+
+env:
+  control_dt: 0.001
+  sensor:
+    noise_std: [0.5, 0.5, 0.5, 0.0, 0.0, 0.0]
+    bias_std: [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+
+controller:
+  site_name: peg_mount
+  # Six-vector order [x, y, z, rx, ry, rz]; yaw (rz) stays fixed.
+  alpha: [0, 0, 0, 0, 0, 0.1]
+  beta: [0, 0, 0, 0, 0, 500.0]
+  gamma_alpha: [0, 0, 0, 0, 0, 0.0001]
+  gamma_beta: [0, 0, 0, 0, 0, 0.0]
+  kappa: 0.05
+  zeta: 0.9
+  K_min: [0, 0, 0, 0, 0, 0]
+  K_max: [2000, 2000, 2000, 200, 200, 200]
+  K_initial: [400, 400, 400, 30, 30, 30]
+  F_ff_max: [10, 10, 10, 5, 5, 5]
+  velocity_max: [0.1, 0.1, 0.1, 1.0, 1.0, 1.0]
+  torque_max: [87, 87, 87, 87, 12, 12, 12]
+  torque_rate_max: 1000.0
+  adaptation_period: 0.001
+
+skill:
+  fc: 10.0
+  s: 0.5
+  a_t: 0.0025
+  a_r: 0.0175
+  omega_t: 1.6             # Hz
+  omega_r: 2.25            # Hz
+  phi_init: 0.1745         # rad
+  phi_xy: 0.0              # rad
+
+trial:
+  rollouts: 4
+  t_max: 15.0
+  w_dist: 100.0            # assumed seconds per metre
+  xy_perturbation: 0.0005  # m
+  orientation_jitter: 0.017453292519943295  # rad
+
+parameterization:
+  mode: extended
+  # Shifted log is optional; the default shift is upper * 1e-6 and 0 remains
+  # exactly attainable. Set gain_scale: log or an individual scale: log.
+  gain_scale: linear
+  groups:
+    lateral: [0, 1]
+    insertion: [2]
+    tilt: [3, 4]
+  gains:
+    alpha:
+      lateral: {bounds: [0.0, 0.4]}
+      insertion: {bounds: [0.0, 0.4]}
+      tilt: {bounds: [0.0, 1.1765]}
+    beta:
+      lateral: {bounds: [0.0, 200000.0]}
+      insertion: {bounds: [0.0, 200000.0]}
+      tilt: {bounds: [0.0, 173010.0]}
+    gamma_alpha:
+      lateral: {bounds: [0.0, 0.0005]}
+      insertion: {bounds: [0.0, 0.0005]}
+      tilt: {bounds: [0.0, 0.00034]}
+    gamma_beta:
+      lateral: {bounds: [0.0, 0.000001]}
+      insertion: {bounds: [0.0, 0.000001]}
+      tilt: {bounds: [0.0, 0.000001]}
+  parameters:
+    fc: {path: [skill, fc], bounds: [5.0, 15.0]}
+    s: {path: [skill, s], bounds: [0.0, 1.0]}
+    a_t: {path: [skill, a_t], bounds: [0.0, 0.005]}
+    a_r: {path: [skill, a_r], bounds: [0.0, 0.035]}
+    omega_t: {path: [skill, omega_t], bounds: [0.0, 3.2]}
+    omega_r: {path: [skill, omega_r], bounds: [0.0, 4.5]}
+    phi_init: {path: [skill, phi_init], bounds: [0.0, 0.349]}
+    kappa: {path: [controller, kappa], bounds: [0.01, 0.1]}
+    zeta: {path: [controller, zeta], bounds: [0.7, 1.0]}
+    phi_xy: {path: [skill, phi_xy], bounds: [0.0, 6.283185307179586]}

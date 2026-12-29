@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Fetched separately from the official upstream repository.
+adaptive_peg_in_hole/assets/mujoco_menagerie/
+
+# Local experiment outputs.
+results/

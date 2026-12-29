@@ -1,0 +1,229 @@
+TASK: Replicate and Extend "A Framework for Robot Manipulation: Skill Formalism, Meta Learning and Adaptive Control" (ICRA 2019) in MuJoCo
+
+Build a modular, reproducible Python + MuJoCo framework that replicates the Franka Panda submillimeter peg-in-hole manipulation framework from Johannsmeier, Gerchow, and Haddadin (ICRA 2019), structured so I can easily benchmark newer black-box optimizers (such as TuRBO/SCBO, HEBO, Nevergrad) and experiment with alternative physical and control parameterizations.
+
+---
+
+1. TECH STACK AND PROJECT STRUCTURE
+
+---
+
+Environment:
+
+* Python 3.10+, mujoco (>= 3.1), numpy, scipy, pycma, pyyaml, matplotlib.
+* Optional/pluggable optimizer dependencies: botorch/torch, nevergrad, pyswarms, scikit-optimize.
+
+Robot Model:
+
+* Use the official franka_emika_panda torque-controlled model from MuJoCo Menagerie (or download/vendor its MJCF assets cleanly via a setup script).
+* Ensure the 7 arm joints use pure torque actuators (motor), not position servos.
+
+Repository Structure:
+adaptive_peg_in_hole/
+assets/
+generate_scene.py        (Programmatically builds MJCF for peg and convex-piece hole)
+scene.xml                (Generated Franka Panda + peg + hole scene)
+configs/
+paper_peg.yaml           (Exact ICRA 2019 aluminum peg task and bounds)
+extended_params.yaml     (Decoupled axes, tunable damping, and phase-offset config)
+env/
+peg_in_hole_env.py       (MuJoCo wrapper, 1 kHz stepping, sensor noise, ROI/timeout)
+control/
+adaptive_impedance.py    (1 kHz Cartesian adaptive impedance + null-space controller)
+trajectory.py            (Trapezoidal velocity profile + 6D sinusoidal oscillation)
+skills/
+peg_in_hole_fsm.py       (5-node directed skill graph: n1..n5, e1..e4, C_suc, C_err)
+params/
+parameterization.py      (Abstract mapper: normalized vector u in [0,1]^d to skill/controller params)
+optimizers/
+base.py                  (Common Optimizer interface)
+baselines.py             (LHS, CMA-ES via pycma, PSO, GP-BO)
+modern.py                (Pluggable wrappers for TuRBO/SCBO via BoTorch and Nevergrad)
+experiments/
+run_sanity_checks.py     (Contact/jamming verification + manual parameter rollout)
+run_benchmark.py         (Parallelized multi-seed optimizer comparison)
+plot_results.py          (Mean cost + 90% CI plots matching paper Fig. 4 style)
+requirements.txt
+
+---
+
+2. MUJOCO SCENE AND CONTACT PHYSICS (assets/generate_scene.py)
+
+---
+
+Default MuJoCo contact settings make tight peg-in-hole artificially easy due to soft penetration. Build the scene carefully:
+
+1. Peg Geometry:
+* Rigidly attach a cylindrical peg to the Panda end-effector (or welded to the gripper fingers to avoid finger-slip artifacts during initial benchmarking).
+* Dimensions (configurable via YAML): diameter = 0.020 m (radius 0.010 m), length = 0.060 m, bottom chamfer = 0.0005 m (0.5 mm, approximated cleanly with a tapered frustum or multi-geom tip).
+
+
+2. Exact Convex-Piece Hole Geometry:
+* Do NOT use a single concave mesh or coarse V-HACD decomposition.
+* Construct the cylindrical hole (depth d = 0.035 m, radial clearance configurable: default 0.0005 m for sanity checks and 0.0001 m for the 0.1 mm benchmark) by arranging N = 24 or 32 exact convex box/prism wall segments radially around the hole center, with an open bottom or depth stop at z = z_surface - d.
+
+
+3. Solver and Contact Parameters:
+* Timestep: dt = 0.001 s (1 kHz control rate; optionally sub-step physics at 0.0005 s if needed for stability).
+* Solver: Newton, integrator implicitfast, friction cone elliptic, noslip_iterations = 3 (or tuned to prevent artificial sliding).
+* Stiff solref and solimp on peg and hole geoms to keep contact penetration well below 0.05 mm without instability.
+
+
+4. Sensing and Realism:
+* Add a 6-axis force/torque sensor at the wrist/peg mount (or compute net external wrench in the task frame from mj_contactForce).
+* Add configurable zero-mean Gaussian sensor noise + small per-trial bias (e.g., 0.5 to 1.5 N) and optional friction randomization to mirror real-world stochasticity.
+
+
+
+---
+
+3. 1 KHZ CARTESIAN ADAPTIVE IMPEDANCE CONTROLLER (control/adaptive_impedance.py)
+
+---
+
+Implement the exact Cartesian adaptive impedance controller from Section II:
+
+State and Errors:
+
+* Current EE pose T = (p, R) and twist x_dot = [v; w] in task frame TF.
+* Desired pose T_d = (p_d, R_d) and desired twist x_dot_d integrated from the active Manipulation Primitive (MP).
+* 6D pose error e = [p_d - p; e_rot], where e_rot is computed properly on SO(3) (using quaternion error 2 * vec(q_d * q^-1) or log(R_d * R^T)).
+* Velocity error e_dot = x_dot_d - x_dot.
+* Sliding tracking error: eps = e + kappa * e_dot (default kappa = 0.05, configurable).
+
+Online Adaptation Laws (discrete Euler at T = 0.001 s):
+
+* F_ff_dot = (1 / T) * alpha * (eps - gamma_alpha * F_ff)
+* K_dot    = (1 / T) * beta  * ((eps * e) - gamma_beta * K)  (element-wise for diagonal K)
+* Clamp K(t) to [K_min, K_max] and F_ff(t) to [-F_ff_max, F_ff_max] with anti-windup (stop integrating when saturated).
+* Physical limits (Table IV / Section V.A):
+K_max     = [2000, 2000, 2000, 200, 200, 200] (N/m, Nm/rad)
+F_ff_max  = [10, 10, 10, 5, 5, 5] (N, Nm)
+x_dot_max = [0.1, 0.1, 0.1, 1.0, 1.0, 1.0] (m/s, rad/s)
+
+Control Torque Law:
+
+* Verify signs carefully so the impedance term acts as a restoring spring-damper pulling x toward x_d:
+F_cmd = K(t) * e + D(t) * e_dot + F_ff(t) + F_d(t)
+tau_task = J^T * F_cmd
+* Damping D(t): Compute diagonal critical damping D_i = 2 * zeta * sqrt(K_i * M_eff_i) (or Albu-Schaffer double-diagonalization using the Cartesian inertia matrix Lambda = (J M^-1 J^T)^-1), with damping ratio zeta (default 0.7 to 1.0, configurable).
+* Dynamics and Null-Space Compensation (tau_r):
+Add data.qfrc_bias (Coriolis + gravity).
+Add a null-space posture controller (I - J^T * J_bar^T) * (K_null * (q_home - q) - D_null * q_dot) to keep the 7-DOF Panda away from joint limits and singularities.
+* Clamp final tau_u to Franka Panda joint torque limits ([87, 87, 87, 87, 12, 12, 12] Nm) and apply torque-rate limiting.
+
+---
+
+4. 5-NODE PEG-IN-HOLE SKILL GRAPH (skills/peg_in_hole_fsm.py)
+
+---
+
+Implement the directed skill graph from Section III.A, Table II, and Fig. 2 in the hole's task frame TF (where +z points INTO the hole, or clearly document the frame convention and stay 100% consistent):
+
+1. n1 (Approach):
+* Move via trapezoidal velocity profile to approach pose T_a (offset above hole edge, tilted by phi_init around the y-axis).
+* Transition e1: target reached (||x_dot_d|| == 0 and pose within small threshold).
+
+
+2. n2 (Contact):
+* Constant downward twist x_dot_g,z = s * x_dot_max,z.
+* Transition e2: external contact force F_ext,z > f_c. Start the insertion cost timer here.
+
+
+3. n3 (Fit):
+* Slide laterally x_dot_g,x = s * x_dot_max,x toward the hole while maintaining downward feedforward force F_g,z = f_c.
+* Transition e3: lateral contact force F_ext,x > f_c (peg edge catches the hole rim).
+
+
+4. n4 (Align):
+* Rotate to T_h' (orientation of hole T_h, keeping current XYZ position) while maintaining F_g,x = f_c and F_g,z = f_c.
+* Transition e4: alignment trajectory finished (||x_dot_d|| == 0).
+
+
+5. n5 (Insertion):
+* Constant insertion velocity x_dot_g,z = s * x_dot_max,z superimposed with sinusoidal oscillations:
+Translation: x, y with amplitude a_t, frequency omega_t (and optional phase offset phi_xy in extended config).
+Rotation: roll (phi), pitch (theta) (or phi, psi per Table II) with amplitude a_r, frequency omega_r.
+* Success Condition C_suc: Peg tip reaches bottom of hole (T in U(T_h), e.g., depth error < 1.5 mm and tilt < 2 deg).
+
+
+6. Error Condition C_err (monitored at every step across all nodes):
+* Triggered if T not in ROI OR max(|tau_ext|) > tau_max OR elapsed_time > t_max (t_max = 15.0 s).
+
+
+7. Smooth Switching:
+* On node transitions, reset x_d to current x (or blend smoothly over ~20 ms) and handle K(t), F_ff(t) continuity cleanly to avoid torque spikes.
+
+
+
+---
+
+5. PARAMETERIZATION AND EVALUATION PROTOCOL
+
+---
+
+Parameter Mapper (params/parameterization.py):
+Design an abstract ParameterMapper that maps a normalized vector u in [0, 1]^d to the full controller + skill parameter dictionary. Implement two concrete configs:
+
+1. PaperParameterMapper (exact Table IV domains for Peg):
+* alpha (trans/rot), beta (trans/rot), gamma_alpha (trans/rot), gamma_beta (trans/rot)
+* f_c in [5, 15] N, s in [0, 1]
+* a_t in [0, 0.005] m, a_r in [0, 0.035] rad
+* omega_t in [0, 3.2] Hz, omega_r in [0, 4.5] Hz
+* phi_init in [0, 0.349] rad
+(Support toggling linear vs. log scaling internally for parameters spanning orders of magnitude like beta, gamma_alpha, gamma_beta.)
+
+
+2. ExtendedParameterMapper:
+* Decouples insertion-axis (z) vs. lateral (x, y) vs. tilt (rx, ry) adaptation gains, exposes kappa, damping ratio zeta, and XY oscillation phase offset phi_xy for Lissajous/spiral search.
+
+
+
+Trial Evaluation and Cost Function:
+
+* A single trial evaluates candidate u across 4 slightly perturbed initial hole/start poses (e.g., +/- 0.5 to 1.0 mm XY offset, +/- 1 deg orientation jitter) using multiprocessing workers for speed.
+* Cost per rollout:
+If C_suc: cost = insertion_time (time from e2 first contact to C_suc).
+If C_err: cost = t_max + w_dist * remaining_distance_to_goal (where t_max = 15.0 s).
+* Trial cost = mean cost across the 4 perturbed rollouts; also return success_rate, max_force, and failure reason for logging and constrained optimizers (like SCBO).
+
+---
+
+6. OPTIMIZERS AND EXPERIMENT RUNNER
+
+---
+
+Implement a unified Optimizer interface (ask() / tell(x, cost, constraints)) with:
+
+1. Paper Baselines (optimizers/baselines.py):
+* LHS: 75 Latin Hypercube samples.
+* CMA-ES (pycma): 15 generations x 5 population = 75 trials, sigma0 = 0.1, initial mean at 0.5 in normalized space.
+* PSO: 25 particles x 3 iterations = 75 trials, c1 = 2.0, c2 = 2.0.
+* GP-BO: 5 initial samples + 70 BO trials (standard EI or constrained EI).
+
+
+2. Modern Extensible Wrappers (optimizers/modern.py):
+* TuRBO / SCBO (via BoTorch) for handling noisy, discontinuous cost surfaces and unknown failure constraints.
+* Nevergrad wrapper (e.g., NGOpt / TwoPointsDE).
+
+
+3. Logging and Plotting:
+* Save every trial to JSONL/CSV (trial_id, params, cost, best_so_far, success_rate, wall_time).
+* Generate comparison plots showing mean best-so-far cost and 90% confidence intervals across multiple random seeds (matching Fig. 4 of the paper).
+
+
+
+---
+
+7. REQUIRED VERIFICATION STEPS (RUN BEFORE FINISHING)
+
+---
+
+Before considering the implementation complete, execute and verify these 3 checks:
+
+1. Contact and Jamming Sanity Check:
+Verify in MuJoCo that a tilted peg with stiff position/impedance control genuinely jams on the 0.1 mm hole rim rather than tunneling through the walls.
+2. Single-Rollout FSM Check:
+Run experiments/run_sanity_checks.py with a reasonable hand-picked parameter vector on 0.5 mm clearance (and optionally render an MP4 video via mujoco.Renderer), confirming clean progression n1 -> n2 -> n3 -> n4 -> n5 -> C_suc with bounded torques.
+3. Short CMA-ES Smoke Test:
+Run CMA-ES for 5 generations on the 0.1 mm peg task to verify parallel evaluation, cost decrease, logging, and plot generation work end-to-end without NaNs or MuJoCo solver instabilities.

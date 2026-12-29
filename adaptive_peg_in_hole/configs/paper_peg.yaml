@@ -1,0 +1,93 @@
+# Source: Johannsmeier et al., https://arxiv.org/abs/1805.08576v1,
+# Table III in the accessible preprint (the prompt calls this Table IV).
+# This is the 2018 submitted version, not a verification of IEEE's final text.
+# Its gamma_beta bounds are [0, 0] for both groups; they are fixed here.
+# The paper specifies translational/rotational domains but does not state the
+# precise sharing within each group. Sharing x/y/z and rx/ry/rz is an explicit
+# modeling assumption. Rotational amplitude is from the paper's peg paragraph.
+# Scene dimensions/contact parameters, initial gains/stiffness, kappa, damping,
+# safety thresholds and trial perturbation magnitudes are simulation assumptions.
+# The paper says tolerance <<0.1 mm, not an exact radial clearance. We use
+# 0.0001 m radial clearance for the requested benchmark, not an exact replica.
+# Its n5 equation uses oscillatory TWIST; interpreting a_t/a_r as pose amplitudes
+# as requested by the project prompt is an unverified implementation choice.
+scene:
+  peg_radius: 0.010
+  peg_length: 0.060
+  chamfer: 0.0005
+  hole_depth: 0.035
+  clearance: 0.0001          # radial
+  timestep: 0.001
+  friction: 0.5             # sliding; other coefficients set by generator
+
+env:
+  control_dt: 0.001
+  sensor:
+    noise_std: [0.5, 0.5, 0.5, 0.0, 0.0, 0.0]
+    bias_std: [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]
+
+controller:
+  site_name: peg_mount
+  # Order is [x, y, z, rx, ry, rz]. Mapper overwrites all four vectors.
+  alpha: [0, 0, 0, 0, 0, 0]
+  beta: [0, 0, 0, 0, 0, 0]
+  gamma_alpha: [0, 0, 0, 0, 0, 0]
+  gamma_beta: [0, 0, 0, 0, 0, 0]
+  kappa: 0.05
+  zeta: 0.9
+  K_min: [0, 0, 0, 0, 0, 0]
+  K_max: [2000, 2000, 2000, 200, 200, 200]
+  K_initial: [400, 400, 400, 30, 30, 30]
+  F_ff_max: [10, 10, 10, 5, 5, 5]
+  velocity_max: [0.1, 0.1, 0.1, 1.0, 1.0, 1.0]
+  torque_max: [87, 87, 87, 87, 12, 12, 12]
+  torque_rate_max: 1000.0
+  adaptation_period: 0.001
+
+skill:
+  fc: 10.0                 # N
+  s: 0.5
+  a_t: 0.0025              # m, project convention
+  a_r: 0.0175              # rad, project convention
+  omega_t: 1.6             # Hz, not rad/s
+  omega_r: 2.25            # Hz, not rad/s
+  phi_init: 0.1745         # rad
+  phi_xy: 0.0              # rad; fixed in paper mode
+
+trial:
+  rollouts: 4
+  t_max: 15.0
+  w_dist: 100.0            # assumed seconds per metre
+  xy_perturbation: 0.0005  # m
+  orientation_jitter: 0.017453292519943295  # rad, 1 degree
+
+parameterization:
+  mode: paper
+  # Change gain_scale to log, or set scale per group. Zero lower bounds use
+  # shifted log1p(x/floor), floor=1e-6 * upper unless log_floor is specified;
+  # both zero and the published upper endpoint remain reachable.
+  gain_scale: linear
+  groups:
+    translation: [0, 1, 2]
+    rotation: [3, 4, 5]
+  gains:
+    alpha:
+      translation: {bounds: [0.0, 0.4]}
+      rotation: {bounds: [0.0, 1.1765]}
+    beta:
+      translation: {bounds: [0.0, 200000.0]}
+      rotation: {bounds: [0.0, 173010.0]}
+    gamma_alpha:
+      translation: {bounds: [0.0, 0.0005]}
+      rotation: {bounds: [0.0, 0.00034]}
+    gamma_beta:
+      translation: {bounds: [0.0, 0.0]}
+      rotation: {bounds: [0.0, 0.0]}
+  parameters:
+    fc: {path: [skill, fc], bounds: [5.0, 15.0]}
+    s: {path: [skill, s], bounds: [0.0, 1.0]}
+    a_t: {path: [skill, a_t], bounds: [0.0, 0.005]}
+    a_r: {path: [skill, a_r], bounds: [0.0, 0.035]}
+    omega_t: {path: [skill, omega_t], bounds: [0.0, 3.2]}
+    omega_r: {path: [skill, omega_r], bounds: [0.0, 4.5]}
+    phi_init: {path: [skill, phi_init], bounds: [0.0, 0.349]}
